@@ -12,6 +12,7 @@
 //    ;       : Cycle Multi-Frame Onion-Skin Stack window (OFF / 3F .. 60F)
 //    P       : Open / close interactive Filter & Scene Panel (Shift+P quick-cycles preset)
 //    \       : Show / hide 2D HUD overlay for clean screenshots
+//    ]       : Suspend / resume entire plugin (all other hotkeys & camera blocks disabled)
 //
 //  Zero-Idle-Overhead Design:
 //    - 0 background threads after attach.
@@ -68,7 +69,8 @@ enum KeyActionBit : std::uint16_t {
     kKeyToggleOverlay = 0x0080u,
     kKeyStepBack      = 0x0100u,
     kKeyJumpLive      = 0x0200u,
-    kKeyCycleStack    = 0x0400u
+    kKeyCycleStack    = 0x0400u,
+    kKeyTogglePlugin  = 0x0800u
 };
 
 enum PresentWorkBit : std::uint8_t {
@@ -118,7 +120,10 @@ HHOOK                      g_kbHook             = nullptr;
 bool                       g_loggedBackend      = false;
 bool                       g_useFallbackPoll    = false;
 std::uint32_t              g_fallbackFrameDiv   = 0;
-int                        g_startupFramesLeft  = 210;
+int                        g_toastFramesLeft    = 210;
+app::HudToast              g_activeToast        = app::HudToast::Startup;
+std::atomic<bool>          g_pluginSuspended{false};
+bool                       g_savedVisBeforeSuspend = false;
 int                        g_heldWatchdog       = 0;
 
 struct GamepadPanelNavState {
@@ -151,7 +156,7 @@ app::ChatCommandConfig     g_liveChatCfg{};
 std::atomic<bool>          g_gamepadPanelEnabled{true};
 
 std::uint16_t              g_vkToAction[256]{};
-int                        g_actionVks[9]{};
+int                        g_actionVks[10]{};
 std::atomic<std::uint8_t>  g_presentWorkMask{0};
 std::atomic<std::uint16_t> g_edgeKeyMask{0};
 std::atomic<bool>          g_pendingBurstToggle{false};
@@ -177,6 +182,7 @@ void BuildHotkeyTable() noexcept {
     bind(6, g_cfg.vkToggleOverlay, kKeyToggleOverlay);
     bind(7, g_cfg.vkStepBack,      kKeyStepBack);
     bind(8, g_cfg.vkHistStack,     kKeyCycleStack);
+    bind(9, g_cfg.vkTogglePlugin,  kKeyTogglePlugin);
 }
 
 std::uint32_t MapVkToPanelCmd(WPARAM vk) noexcept {
@@ -253,6 +259,7 @@ inline std::uint8_t BlockedCameraBit(WPARAM vk) noexcept {
 void __fastcall Hook_KeyboardUpdateState(std::uintptr_t kb, std::uint32_t* keyBits) {
     g_origKbUpdateState(kb, keyBits);
     if (!keyBits) return;
+    if (g_pluginSuspended.load(std::memory_order_relaxed)) return;
 
     const bool blockCam  = g_cfg.blockCameraKeys;
     const bool panelOpen = g_panelOpenAtomic.load(std::memory_order_relaxed);
@@ -414,6 +421,12 @@ void __fastcall Hook_ChatDispatch(std::uintptr_t sChat,
                                   std::uintptr_t netMsg,
                                   std::uint32_t targetChannel,
                                   std::uint8_t isLocal) {
+    if (g_pluginSuspended.load(std::memory_order_relaxed)) {
+        if (g_origChatDispatch) {
+            g_origChatDispatch(sChat, netMsg, targetChannel, isLocal);
+        }
+        return;
+    }
     // Strictly local player only (network incoming messages from other players pass isLocal == 0)
     char msgBuf[129]{};
     int msgType = 0;
@@ -527,7 +540,8 @@ void __fastcall Hook_PadBuildMerged(std::uintptr_t padInfo, std::uintptr_t rawPa
     if (g_origPadBuildMerged) {
         g_origPadBuildMerged(padInfo, rawPad);
     }
-    const bool panelOpen = g_gamepadPanelEnabled.load(std::memory_order_relaxed) &&
+    const bool panelOpen = !g_pluginSuspended.load(std::memory_order_relaxed) &&
+                           g_gamepadPanelEnabled.load(std::memory_order_relaxed) &&
                            g_panelOpenAtomic.load(std::memory_order_relaxed);
     if (!panelOpen && !g_padHookWasOpen && g_padSwallowHoldMask == 0U) return;
     HandlePadBuildMergedSEH(padInfo, panelOpen);
@@ -585,6 +599,27 @@ LRESULT CALLBACK GameKeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
         if (IsGameTextInputActive(g_exeBase)) {
             g_heldKeyMask.store(0, std::memory_order_relaxed);
             g_suppressedCamVkMask.store(0, std::memory_order_relaxed);
+            return ::CallNextHookEx(g_kbHook, code, wParam, lParam);
+        }
+
+        if (g_pluginSuspended.load(std::memory_order_relaxed)) {
+            const std::uint16_t bit = static_cast<std::uint16_t>(g_vkToAction[wParam] & kKeyTogglePlugin);
+            if (bit != 0) {
+                const auto lp       = static_cast<std::uint32_t>(lParam);
+                const bool isUp     = ((lp & 0x80000000U) != 0);
+                const bool wasDown  = ((lp & 0x40000000U) != 0);
+                const bool altHeld  = ((lp & 0x20000000U) != 0);
+                const bool ctrlHeld = ((::GetKeyState(VK_CONTROL) & 0x8000) != 0);
+                if (isUp) {
+                    g_heldKeyMask.fetch_and(static_cast<std::uint16_t>(~bit), std::memory_order_relaxed);
+                } else if (!altHeld && !ctrlHeld) {
+                    g_heldKeyMask.fetch_or(bit, std::memory_order_relaxed);
+                    if (!wasDown) {
+                        g_edgeKeyMask.fetch_or(bit, std::memory_order_release);
+                        g_presentWorkMask.fetch_or(kWorkHotkeyGuard, std::memory_order_release);
+                    }
+                }
+            }
             return ::CallNextHookEx(g_kbHook, code, wParam, lParam);
         }
 
@@ -669,11 +704,12 @@ void PollFallbackIfHookUnavailable(HWND gameHwnd) noexcept {
     }
     const std::uint16_t prevHeld = g_heldKeyMask.load(std::memory_order_relaxed);
     std::uint16_t nowHeld = 0;
-    static constexpr std::uint16_t kBits[9] = {
+    static constexpr std::uint16_t kBits[10] = {
         kKeyVis, kKeyFreeze, kKeyWorldFreeze, kKeyKeepHitbox, kKeyStep, kKeyFilter, kKeyToggleOverlay,
-        kKeyStepBack, kKeyCycleStack
+        kKeyStepBack, kKeyCycleStack, kKeyTogglePlugin
     };
-    for (int i = 0; i < 9; ++i) {
+    const bool suspended = g_pluginSuspended.load(std::memory_order_relaxed);
+    for (int i = suspended ? 9 : 0; i < 10; ++i) {
         const int vk = g_actionVks[i];
         if (vk > 0 && vk < 256 && (::GetAsyncKeyState(vk) & 0x8000) != 0) {
             nowHeld |= kBits[i];
@@ -1146,20 +1182,20 @@ __declspec(noinline) void ProcessPresentWork(std::uintptr_t d3dRender) {
         g_xinputFallbackNav.Reset();
     }
 
-    const std::uint16_t edges     = g_edgeKeyMask.exchange(0, std::memory_order_acq_rel);
-    const std::uint32_t panelCmd  = g_panelCmdMask.exchange(0, std::memory_order_acq_rel);
-    std::uint16_t held            = g_heldKeyMask.load(std::memory_order_relaxed);
+    std::uint16_t edges         = g_edgeKeyMask.exchange(0, std::memory_order_acq_rel);
+    std::uint32_t panelCmd      = g_panelCmdMask.exchange(0, std::memory_order_acq_rel);
+    std::uint16_t held          = g_heldKeyMask.load(std::memory_order_relaxed);
 
     // Clear any stale held-bit if user Alt-Tabbed while holding a hotkey
     if (held != 0) {
         if (++g_heldWatchdog >= 16) {
             g_heldWatchdog = 0;
             std::uint16_t verified = 0;
-            static constexpr std::uint16_t kBits[9] = {
+            static constexpr std::uint16_t kBits[10] = {
                 kKeyVis, kKeyFreeze, kKeyWorldFreeze, kKeyKeepHitbox, kKeyStep, kKeyFilter, kKeyToggleOverlay,
-                kKeyStepBack, kKeyCycleStack
+                kKeyStepBack, kKeyCycleStack, kKeyTogglePlugin
             };
-            for (int i = 0; i < 9; ++i) {
+            for (int i = 0; i < 10; ++i) {
                 const int vk = g_actionVks[i];
                 if ((held & kBits[i]) != 0 && vk > 0 && vk < 256 && (::GetAsyncKeyState(vk) & 0x8000) != 0) {
                     verified |= kBits[i];
@@ -1170,6 +1206,72 @@ __declspec(noinline) void ProcessPresentWork(std::uintptr_t d3dRender) {
         }
     } else {
         g_heldWatchdog = 0;
+    }
+
+    if ((edges & kKeyTogglePlugin) != 0) {
+        if (!g_pluginSuspended.load(std::memory_order_relaxed)) {
+            g_savedVisBeforeSuspend = ((g_presentWorkMask.load(std::memory_order_relaxed) & kWorkVisEnabled) != 0);
+            g_pluginSuspended.store(true, std::memory_order_release);
+            g_viewState.panelOpen = false;
+            g_panelOpenAtomic.store(false, std::memory_order_release);
+            g_pendingBurstToggle.store(false, std::memory_order_relaxed);
+            g_edgeKeyMask.store(0, std::memory_order_relaxed);
+            g_panelCmdMask.store(0, std::memory_order_relaxed);
+            g_heldKeyMask.fetch_and(kKeyTogglePlugin, std::memory_order_relaxed);
+            held &= kKeyTogglePlugin;
+            g_suppressedCamVkMask.store(0, std::memory_order_relaxed);
+
+            freeze::SuspendAll(g_exeBase);
+            scene::SyncState(g_exeBase, false, app::StageHideMode::Off, app::BackdropMode::Off);
+            coll::ResetHistory();
+            g_presentWorkMask.fetch_and(static_cast<std::uint8_t>(~(kWorkVisEnabled | kWorkFreezeActive | kWorkPanelOpen)),
+                                        std::memory_order_release);
+            if (g_cfg.showHudBanner && g_viewState.showOverlay) {
+                g_activeToast     = app::HudToast::Suspended;
+                g_toastFramesLeft = 90;
+                g_presentWorkMask.fetch_or(kWorkStartupToast, std::memory_order_release);
+            } else {
+                g_toastFramesLeft = 0;
+                g_presentWorkMask.fetch_and(static_cast<std::uint8_t>(~kWorkStartupToast), std::memory_order_release);
+            }
+            app::Log("hotkey: Plugin SUSPENDED (all hotkeys inactive except 0x%02X, savedVis=%d)",
+                     g_cfg.vkTogglePlugin, g_savedVisBeforeSuspend ? 1 : 0);
+        } else {
+            g_pluginSuspended.store(false, std::memory_order_release);
+            g_pendingBurstToggle.store(false, std::memory_order_relaxed);
+            g_edgeKeyMask.store(0, std::memory_order_relaxed);
+            g_panelCmdMask.store(0, std::memory_order_relaxed);
+            if (g_savedVisBeforeSuspend) {
+                g_presentWorkMask.fetch_or(kWorkVisEnabled, std::memory_order_release);
+            }
+            if (g_cfg.showHudBanner && g_viewState.showOverlay) {
+                g_activeToast     = app::HudToast::Resumed;
+                g_toastFramesLeft = 90;
+                g_presentWorkMask.fetch_or(kWorkStartupToast, std::memory_order_release);
+            }
+            app::Log("hotkey: Plugin ENABLED (restoredVis=%d)", g_savedVisBeforeSuspend ? 1 : 0);
+        }
+        edges    = 0;
+        panelCmd = 0;
+    }
+
+    if (g_pluginSuspended.load(std::memory_order_relaxed)) {
+        if (!g_useFallbackPoll && g_edgeKeyMask.load(std::memory_order_relaxed) == 0) {
+            g_presentWorkMask.fetch_and(static_cast<std::uint8_t>(~kWorkHotkeyGuard), std::memory_order_release);
+        }
+        app::HudToast toast = app::HudToast::None;
+        if ((g_presentWorkMask.load(std::memory_order_relaxed) & kWorkStartupToast) != 0) {
+            if (g_toastFramesLeft > 0) {
+                --g_toastFramesLeft;
+                toast = g_activeToast;
+            } else {
+                g_presentWorkMask.fetch_and(static_cast<std::uint8_t>(~kWorkStartupToast), std::memory_order_release);
+            }
+        }
+        if (toast != app::HudToast::None && g_viewState.showOverlay) {
+            render::OnPresent(g_exeBase, d3dRender, false, freeze::Mode::None, g_viewState, g_cfg, toast);
+        }
+        return;
     }
 
     static constexpr std::uint16_t kFreezeCamKeyMask =
@@ -1314,18 +1416,18 @@ __declspec(noinline) void ProcessPresentWork(std::uintptr_t d3dRender) {
         g_presentWorkMask.fetch_and(static_cast<std::uint8_t>(~kWorkHotkeyGuard), std::memory_order_release);
     }
 
-    bool showStartupToast = false;
+    app::HudToast toast = app::HudToast::None;
     if ((g_presentWorkMask.load(std::memory_order_relaxed) & kWorkStartupToast) != 0) {
-        if (g_startupFramesLeft > 0) {
-            --g_startupFramesLeft;
-            showStartupToast = true;
+        if (g_toastFramesLeft > 0) {
+            --g_toastFramesLeft;
+            toast = g_activeToast;
         } else {
             g_presentWorkMask.fetch_and(static_cast<std::uint8_t>(~kWorkStartupToast), std::memory_order_release);
         }
     }
 
     const bool needOverlayDraw = g_viewState.showOverlay &&
-                                 (freezeMode != freeze::Mode::None || showStartupToast);
+                                 (freezeMode != freeze::Mode::None || toast != app::HudToast::None);
     if (vis || g_viewState.panelOpen || needOverlayDraw) {
         render::OnPresent(g_exeBase,
                           d3dRender,
@@ -1333,7 +1435,7 @@ __declspec(noinline) void ProcessPresentWork(std::uintptr_t d3dRender) {
                           freezeMode,
                           g_viewState,
                           g_cfg,
-                          showStartupToast);
+                          toast);
     }
 }
 
@@ -1593,7 +1695,7 @@ DWORD WINAPI InitWorker(LPVOID) {
 
     for (int attempt = 0; attempt < 2400; ++attempt) {
         if (TryInstallHooks(exe)) {
-            app::Log("init: ready! U=Toggle Vis, I=Full Freeze, K=World Freeze, J=Keep Hitboxes, O=+1F, L=-1F(History), ;=Stack, P=Filter & Scene Panel (0 background threads)");
+            app::Log("init: ready! U=Toggle Vis, I=Full Freeze, K=World Freeze, J=Keep Hitboxes, O=+1F, L=-1F(History), ;=Stack, P=Filter & Scene Panel, ]=Suspend/Resume (0 background threads)");
             return 0;
         }
         ::Sleep(50);

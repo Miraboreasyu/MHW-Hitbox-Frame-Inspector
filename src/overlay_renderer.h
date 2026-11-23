@@ -13,7 +13,7 @@ void OnPresent(std::uintptr_t exeBase,
                freeze::Mode freezeMode,
                const app::ViewFilterState& viewState,
                const app::Config& cfg,
-               bool showStartupToast);
+               app::HudToast toast);
 
 HWND GetGameWindow(std::uintptr_t d3dRender);
 void Shutdown();

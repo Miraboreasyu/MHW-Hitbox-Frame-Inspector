@@ -5752,12 +5752,13 @@ void BuildOverlayFrame(std::uintptr_t exeBase,
                        freeze::Mode freezeMode,
                        const app::ViewFilterState& viewState,
                        const app::Config& cfg,
-                       bool showStartupToast,
+                       app::HudToast toast,
                        std::vector<OverlayVertex>& outVerts,
                        FrameStats& outStats) {
     outVerts.clear();
     outStats = FrameStats{};
 
+    const bool hasToast     = (toast != app::HudToast::None);
     const bool anyFreeze    = (freezeMode != freeze::Mode::None);
     const bool activePure3D = visEnabled &&
                               (viewState.backdrop == app::BackdropMode::HidePlVfx ||
@@ -5770,7 +5771,7 @@ void BuildOverlayFrame(std::uintptr_t exeBase,
                               (viewState.stageHide != app::StageHideMode::Off);
     const bool anySceneMod  = activeHideEm || activeHideSt || hasBackdrop;
     if (!exeBase || screenW < 64.0f || screenH < 64.0f) return;
-    if (!visEnabled && !anyFreeze && !viewState.panelOpen && !anySceneMod && !showStartupToast) return;
+    if (!visEnabled && !anyFreeze && !viewState.panelOpen && !anySceneMod && !hasToast) return;
 
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(exeBase);
     const auto* nt  = reinterpret_cast<const IMAGE_NT_HEADERS64*>(exeBase + dos->e_lfanew);
@@ -6463,15 +6464,28 @@ void BuildOverlayFrame(std::uintptr_t exeBase,
     float leftBarRight  = x0;
     float leftBarBottom = y0;
 
-    if (viewState.showOverlay && (visEnabled || anyFreeze || viewState.panelOpen || anySceneMod || showStartupToast)) {
+    if (viewState.showOverlay && (visEnabled || anyFreeze || viewState.panelOpen || anySceneMod || hasToast)) {
         char linePrefix[320]{};
         char freezeSeg[40]{};
         char tailSeg[16]{};
         char stateSeg[48]{};
 
-        if (!visEnabled && !anyFreeze && !viewState.panelOpen && !anySceneMod && showStartupToast) {
-            std::snprintf(linePrefix, sizeof(linePrefix),
-                          "MHW HFI READY | [U] VIS [I] FRZ [K] WORLD [O/L] +-1F [;] STACK [P] PANEL");
+        if (!visEnabled && !anyFreeze && !viewState.panelOpen && !anySceneMod && hasToast) {
+            char keyLbl[16]{};
+            app::VirtualKeyShortLabel(cfg.vkTogglePlugin, keyLbl);
+            if (toast == app::HudToast::Suspended) {
+                std::snprintf(linePrefix, sizeof(linePrefix),
+                              "MHW HFI SUSPENDED  |  ALL HOTKEYS OFF  (PRESS [%s] TO ENABLE)",
+                              keyLbl);
+            } else if (toast == app::HudToast::Resumed) {
+                std::snprintf(linePrefix, sizeof(linePrefix),
+                              "MHW HFI ENABLED  |  HOTKEYS ACTIVE  ([%s] TO SUSPEND)",
+                              keyLbl);
+            } else {
+                std::snprintf(linePrefix, sizeof(linePrefix),
+                              "MHW HFI READY | [U] VIS [I] FRZ [K] WORLD [O/L] +-1F [;] STACK [P] PANEL [%s] OFF",
+                              keyLbl);
+            }
         } else {
             char mapSeg[48]{};
             if ((viewState.visMask & (app::kCatEnvObject | app::kCatStageMesh)) != 0) {
@@ -6561,6 +6575,8 @@ void BuildOverlayFrame(std::uintptr_t exeBase,
         Color4 accentSrgb = {0.15f, 0.90f, 0.65f, 0.95f};
         if (freezeMode == freeze::Mode::Full)       accentSrgb = {1.00f, 0.28f, 0.20f, 0.98f};
         else if (freezeMode == freeze::Mode::World) accentSrgb = {1.00f, 0.72f, 0.12f, 0.98f};
+        else if (toast == app::HudToast::Suspended && !visEnabled && !anyFreeze && !viewState.panelOpen)
+            accentSrgb = {0.62f, 0.68f, 0.78f, 0.95f};
 
         leftBarRight  = x0 + boxInnerW + padX * 2.0f;
         leftBarBottom = y0 + barH;

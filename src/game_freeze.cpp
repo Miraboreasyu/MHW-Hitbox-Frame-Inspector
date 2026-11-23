@@ -1482,6 +1482,20 @@ bool SyncActiveFrame(std::uintptr_t exeBase, bool anyModKeyHeld) {
     return suppressNow || fullFrz || worldFrz;
 }
 
+void SuspendAll(std::uintptr_t exeBase) {
+    g_suppressKbFramesLeft = 0;
+    g_suppressKbActive.store(false, std::memory_order_relaxed);
+    g_stepCameraGuard.store(false, std::memory_order_relaxed);
+    BurstAbort();
+    if (g_worldFrozen.load(std::memory_order_relaxed)) {
+        SetWorldFrozen(exeBase, false);
+    }
+    if (g_frozen.load(std::memory_order_relaxed)) {
+        SetFrozen(exeBase, false);
+    }
+    RefreshUnitMoveFlags();
+}
+
 bool IsFrozen() {
     return g_frozen.load(std::memory_order_relaxed);
 }

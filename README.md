@@ -80,6 +80,7 @@
 | **`P`** | 打开 / 关闭左上角交互式筛选与场景面板 |
 | **`Shift + P`** | 不打开面板直接循环切换预设范围 |
 | **`\`** | 显示 / 隐藏插件 2D Overlay（顶部状态条、冻结横幅、四角框线并关闭面板），便于纯净截图 |
+| **`]`** | 停用 / 启用整个插件（停用时解除当前冻结/隐藏状态，放行 `O / K / L / ;` 镜头键并屏蔽除 `]` 外的全部热键） |
 
 > - 打开游戏内聊天框、搜索框或起名输入文字时，插件会自动暂停拦截全部热键。
 > - 插件启用期间默认屏蔽游戏原生 `O / K / L / ;` 键盘转视角键（打字时自动放行），避免按 `K` / `O` 时误转镜头；可在 `mhw_hfi.ini` 中将 `BlockCameraKeys` 设为 `0` 恢复。
@@ -172,7 +173,7 @@
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
 | `Enabled` | `1` | 插件总开关（`1` 启用 / `0` 禁用） |
-| `KeyToggleVis` / `KeyToggleFreeze` / `KeyFreezeOthers` / `KeyPersistHitbox` / `KeyStepFrame` / `KeyStepBack` / `KeyHistStack` / `KeyCycleFilter` / `KeyToggleOverlay` | `U` / `I` / `K` / `J` / `O` / `L` / `;` / `P` / `\` | 自定义 9 个主热键（支持字母、数字、`F1`~`F24`、`NUMPAD0`~`9`、`\`、`;` 等） |
+| `KeyToggleVis` / `KeyToggleFreeze` / `KeyFreezeOthers` / `KeyPersistHitbox` / `KeyStepFrame` / `KeyStepBack` / `KeyHistStack` / `KeyCycleFilter` / `KeyToggleOverlay` / `KeyTogglePlugin` | `U` / `I` / `K` / `J` / `O` / `L` / `;` / `P` / `\` / `]` | 自定义 10 个主热键（支持字母、数字、`F1`~`F24`、`NUMPAD0`~`9`、`\`、`;`、`]` 等） |
 | `StartVisOn` | `0` | 启动游戏后默认是否自动开启视图 |
 | `KeepHitboxesActive` | `1` | 世界冻结下默认开启单次判定框常驻 |
 | `WorldFreezeDelayedBurst` | `1` | 世界冻结延迟爆发模式：防止连击溢出崩溃，时停保留实时特效/音效/卡肉/震动，解除后错峰爆发伤害数字、特效、运镜与视野冲击 |
@@ -268,6 +269,7 @@ All modes preserve the in-game player UI and normal map interactions:
 | **`P`** | Open / close the top-left interactive Filter & Scene Panel |
 | **`Shift + P`** | Cycle scope presets directly without opening the panel |
 | **`\`** | Show / hide plugin 2D Overlay (top HUD banner, freeze banner, corner brackets & closes panel) for clean screenshots |
+| **`]`** | Suspend / resume the entire plugin (unfreezes & restores scene visuals, unblocks `O / K / L / ;` camera keys, and ignores all hotkeys except `]`) |
 
 > - All mod hotkeys automatically pause while typing in in-game chat, search, or naming boxes.
 > - While the mod is active, native keyboard camera rotation keys `O / K / L / ;` are blocked by default (passed through automatically when typing) so pressing `K` or `O` never nudges the camera; set `BlockCameraKeys=0` in `mhw_hfi.ini` to restore them.
@@ -360,7 +362,7 @@ A default `mhw_hfi.ini` containing all default values is included in the archive
 | Option | Default | Description |
 |---|---|---|
 | `Enabled` | `1` | Master plugin toggle (`1` enabled / `0` disabled) |
-| `KeyToggleVis` / `KeyToggleFreeze` / `KeyFreezeOthers` / `KeyPersistHitbox` / `KeyStepFrame` / `KeyStepBack` / `KeyHistStack` / `KeyCycleFilter` / `KeyToggleOverlay` | `U` / `I` / `K` / `J` / `O` / `L` / `;` / `P` / `\` | Customize the 9 main hotkeys (supports letters, digits, `F1`–`F24`, `NUMPAD0`–`9`, `\`, `;`, etc.) |
+| `KeyToggleVis` / `KeyToggleFreeze` / `KeyFreezeOthers` / `KeyPersistHitbox` / `KeyStepFrame` / `KeyStepBack` / `KeyHistStack` / `KeyCycleFilter` / `KeyToggleOverlay` / `KeyTogglePlugin` | `U` / `I` / `K` / `J` / `O` / `L` / `;` / `P` / `\` / `]` | Customize the 10 main hotkeys (supports letters, digits, `F1`–`F24`, `NUMPAD0`–`9`, `\`, `;`, `]`, etc.) |
 | `StartVisOn` | `0` | Whether visualization starts ON automatically at game launch |
 | `KeepHitboxesActive` | `1` | Keep single-trigger hitboxes active by default during World Freeze |
 | `WorldFreezeDelayedBurst` | `1` | World Freeze Delayed Burst: prevents hit/pool overflow crashes, keeps live VFX/sound/hitstop/shakes during freeze, and bursts damage numbers, VFX, shakes & FOV punch on resume |

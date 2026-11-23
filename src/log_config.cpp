@@ -217,6 +217,8 @@ int ParseVirtualKey(const std::string& raw, int fallback) {
     if (s == "SPACE") return VK_SPACE;
     if (s == "TAB") return VK_TAB;
     if (s == "BACKSLASH" || s == "OEM_5") return VK_OEM_5;
+    if (s == "RBRACKET" || s == "OEM_6") return VK_OEM_6;
+    if (s == "LBRACKET" || s == "OEM_4") return VK_OEM_4;
     if (s == "PAUSE") return VK_PAUSE;
     if (s == "INSERT" || s == "INS") return VK_INSERT;
     if (s == "DELETE" || s == "DEL") return VK_DELETE;
@@ -355,6 +357,9 @@ Config LoadConfig() {
         else if (key == "KEYCYCLEFILTER" || key == "KEY_FILTER") cfg.vkCycleFilter = ParseVirtualKey(val, cfg.vkCycleFilter);
         else if (key == "KEYTOGGLEOVERLAY" || key == "KEY_OVERLAY" || key == "KEYOVERLAY" || key == "KEYSHOWOVERLAY" || key == "KEYTOGGLEHUD")
             cfg.vkToggleOverlay = ParseVirtualKey(val, cfg.vkToggleOverlay);
+        else if (key == "KEYTOGGLEPLUGIN" || key == "KEY_PLUGIN" || key == "KEYSUSPEND" ||
+                 key == "KEY_SUSPEND" || key == "KEYTOGGLEMOD")
+            cfg.vkTogglePlugin = ParseVirtualKey(val, cfg.vkTogglePlugin);
         else if (key == "STARTVISON") cfg.startVisOn = std::atoi(val.c_str()) != 0;
         else if (key == "KEEPHITBOXESACTIVE" || key == "PERSISTHITBOXES" || key == "KEEP_HITBOXES_ACTIVE")
             cfg.keepHitboxesActive = std::atoi(val.c_str()) != 0;
@@ -456,9 +461,9 @@ Config LoadConfig() {
         }
     }
 
-    Log("config: loaded mhw_hfi.ini (enabled=%d, vkVis=0x%02X, vkFreeze=0x%02X, vkWorld=0x%02X, vkKeep=0x%02X, vkStep=0x%02X, vkBack=0x%02X, vkStack=0x%02X, vkPanel=0x%02X, vkOverlay=0x%02X, mask=0x%02X, burst=%d, histRec=%d, histStack=%dF, histScope=%d; chat en=%d cs=%d U=\"%s\" I=\"%s\" K=\"%s\" O=\"%s\" L=\"%s\" ;=\"%s\" J=\"%s\" P=\"%s\" \\=\"%s\" burstCmd=\"%s\" pad=%d)",
+    Log("config: loaded mhw_hfi.ini (enabled=%d, vkVis=0x%02X, vkFreeze=0x%02X, vkWorld=0x%02X, vkKeep=0x%02X, vkStep=0x%02X, vkBack=0x%02X, vkStack=0x%02X, vkPanel=0x%02X, vkOverlay=0x%02X, vkPlugin=0x%02X, mask=0x%02X, burst=%d, histRec=%d, histStack=%dF, histScope=%d; chat en=%d cs=%d U=\"%s\" I=\"%s\" K=\"%s\" O=\"%s\" L=\"%s\" ;=\"%s\" J=\"%s\" P=\"%s\" \\=\"%s\" burstCmd=\"%s\" pad=%d)",
         cfg.enabled ? 1 : 0, cfg.vkToggleVis, cfg.vkToggleFreeze, cfg.vkFreezeOthers,
-        cfg.vkPersistHitbox, cfg.vkStepFrame, cfg.vkStepBack, cfg.vkHistStack, cfg.vkCycleFilter, cfg.vkToggleOverlay, cfg.defaultVisMask,
+        cfg.vkPersistHitbox, cfg.vkStepFrame, cfg.vkStepBack, cfg.vkHistStack, cfg.vkCycleFilter, cfg.vkToggleOverlay, cfg.vkTogglePlugin, cfg.defaultVisMask,
         cfg.worldFreezeDelayedBurst ? 1 : 0,
         static_cast<int>(cfg.startHistRecMode), HistStackFramesFromIdx(cfg.startHistStackIdx), static_cast<int>(cfg.startHistStackScope),
         cfg.chat.enabled ? 1 : 0, cfg.chat.caseSensitive ? 1 : 0,
@@ -467,6 +472,46 @@ Config LoadConfig() {
         cfg.chat.cmdKeepHitbox.c_str(), cfg.chat.cmdPanel.c_str(),
         cfg.chat.cmdOverlay.c_str(), cfg.chat.cmdFreezeBurst.c_str(), cfg.gamepadPanel ? 1 : 0);
     return cfg;
+}
+
+const char* VirtualKeyShortLabel(int vk, char outBuf[16]) noexcept {
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+        outBuf[0] = static_cast<char>(vk);
+        outBuf[1] = '\0';
+        return outBuf;
+    }
+    if (vk >= VK_F1 && vk <= VK_F24) {
+        std::snprintf(outBuf, 16, "F%d", (vk - VK_F1) + 1);
+        return outBuf;
+    }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) {
+        std::snprintf(outBuf, 16, "NUM%d", vk - VK_NUMPAD0);
+        return outBuf;
+    }
+    switch (vk) {
+        case VK_OEM_6:      std::snprintf(outBuf, 16, "]"); break;
+        case VK_OEM_4:      std::snprintf(outBuf, 16, "["); break;
+        case VK_OEM_5:      std::snprintf(outBuf, 16, "\\"); break;
+        case VK_OEM_1:      std::snprintf(outBuf, 16, ";"); break;
+        case VK_OEM_7:      std::snprintf(outBuf, 16, "'"); break;
+        case VK_OEM_COMMA:  std::snprintf(outBuf, 16, ","); break;
+        case VK_OEM_PERIOD: std::snprintf(outBuf, 16, "."); break;
+        case VK_OEM_2:      std::snprintf(outBuf, 16, "/"); break;
+        case VK_OEM_MINUS:  std::snprintf(outBuf, 16, "-"); break;
+        case VK_OEM_PLUS:   std::snprintf(outBuf, 16, "="); break;
+        case VK_OEM_3:      std::snprintf(outBuf, 16, "TILDE"); break;
+        case VK_SPACE:      std::snprintf(outBuf, 16, "SPACE"); break;
+        case VK_TAB:        std::snprintf(outBuf, 16, "TAB"); break;
+        case VK_PAUSE:      std::snprintf(outBuf, 16, "PAUSE"); break;
+        case VK_INSERT:     std::snprintf(outBuf, 16, "INS"); break;
+        case VK_DELETE:     std::snprintf(outBuf, 16, "DEL"); break;
+        case VK_HOME:       std::snprintf(outBuf, 16, "HOME"); break;
+        case VK_END:        std::snprintf(outBuf, 16, "END"); break;
+        case VK_PRIOR:      std::snprintf(outBuf, 16, "PGUP"); break;
+        case VK_NEXT:       std::snprintf(outBuf, 16, "PGDN"); break;
+        default:            std::snprintf(outBuf, 16, "0X%02X", vk & 0xFF); break;
+    }
+    return outBuf;
 }
 
 bool HotReloadRuntimeConfig(ChatCommandConfig& ioChat, bool& ioGamepadPanel) {

@@ -222,6 +222,7 @@ struct Config {
     int vkHistStack         = 0xBA;      // VK_OEM_1 (';'): Cycle Multi-Frame Onion-Skin Stack window
     int vkCycleFilter       = 'P';       // 0x50: Open/close interactive Filter & Scene Panel (Shift+P quick-cycles preset)
     int vkToggleOverlay     = 0xDC;      // VK_OEM_5 ('\'): Show/hide 2D HUD overlay for clean screenshots
+    int vkTogglePlugin      = 0xDD;      // VK_OEM_6 (']'): Suspend / resume entire plugin
 
     bool startVisOn         = false; // Whether hitbox display starts ON automatically
     bool keepHitboxesActive = true;  // Keep single-trigger frozen hitboxes active & repeatable in World Freeze
@@ -253,6 +254,13 @@ struct Config {
     HistStackScope    startHistStackScope  = HistStackScope::HitboxOnly;
 };
 
+enum class HudToast : std::uint8_t {
+    None      = 0,
+    Startup   = 1,
+    Resumed   = 2,
+    Suspended = 3
+};
+
 void InitLog();
 void CloseLog();
 void Log(const char* fmt, ...);
@@ -261,6 +269,7 @@ Config LoadConfig();
 // Checks mhw_hfi.ini mtime/size (zero polling; called only on chat send / panel open)
 // and hot-reloads ChatCommands, ChatCaseSensitive, ChatCmd*, and GamepadPanel when changed.
 bool HotReloadRuntimeConfig(ChatCommandConfig& ioChat, bool& ioGamepadPanel);
+const char* VirtualKeyShortLabel(int vk, char outBuf[16]) noexcept;
 
 std::uint32_t PresetMask(PresetId p) noexcept;
 const char* PresetName(PresetId p) noexcept;

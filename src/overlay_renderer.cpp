@@ -1521,7 +1521,7 @@ void RenderD3D11(std::uintptr_t exeBase,
                  freeze::Mode freezeMode,
                  const app::ViewFilterState& viewState,
                  const app::Config& cfg,
-                 bool showStartupToast) {
+                 app::HudToast toast) {
     if (!d3dRender) return;
     const std::uint32_t scCount = *reinterpret_cast<const std::uint32_t*>(d3dRender + mhw::kOffD3DSwapChainCount);
     if (scCount == 0) return;
@@ -1545,7 +1545,7 @@ void RenderD3D11(std::uintptr_t exeBase,
                                 static_cast<float>(td.Width),
                                 static_cast<float>(td.Height),
                                 static_cast<std::uint32_t>(rtvFmt),
-                                visEnabled, freezeMode, viewState, cfg, showStartupToast, g_verts, stats);
+                                visEnabled, freezeMode, viewState, cfg, toast, g_verts, stats);
 
         if (g_verts.size() >= 3 && g_d3d11.ensure(dev, g_verts.size())) {
             D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
@@ -1810,7 +1810,7 @@ void RenderD3D12(std::uintptr_t exeBase,
                  freeze::Mode freezeMode,
                  const app::ViewFilterState& viewState,
                  const app::Config& cfg,
-                 bool showStartupToast) {
+                 app::HudToast toast) {
     if (!d3dRender) return;
     if (*reinterpret_cast<const std::uint8_t*>(d3dRender + mhw::kOffD3DOccludedByte) != 0) return;
     const std::uint32_t scCount = *reinterpret_cast<const std::uint32_t*>(d3dRender + mhw::kOffD3DSwapChainCount);
@@ -1854,7 +1854,7 @@ void RenderD3D12(std::uintptr_t exeBase,
                             static_cast<float>(bbDesc.Width),
                             static_cast<float>(bbDesc.Height),
                             static_cast<std::uint32_t>(rtvFmt),
-                            visEnabled, freezeMode, viewState, cfg, showStartupToast, g_verts, stats);
+                            visEnabled, freezeMode, viewState, cfg, toast, g_verts, stats);
 
     if (g_verts.size() >= 3 && g_d3d12.ensure(dev, rtvFmt)) {
         const UINT totalVerts = static_cast<UINT>(g_verts.size());
@@ -2142,9 +2142,9 @@ void OnPresent(std::uintptr_t exeBase,
                freeze::Mode freezeMode,
                const app::ViewFilterState& viewState,
                const app::Config& cfg,
-               bool showStartupToast) {
+               app::HudToast toast) {
     if (!exeBase || !d3dRender) return;
-    if (!visEnabled && freezeMode == freeze::Mode::None && !viewState.panelOpen && !showStartupToast) return;
+    if (!visEnabled && freezeMode == freeze::Mode::None && !viewState.panelOpen && toast == app::HudToast::None) return;
 
     if (g_verts.capacity() < 65536) {
         g_verts.reserve(65536);
@@ -2152,9 +2152,9 @@ void OnPresent(std::uintptr_t exeBase,
 
     const bool isDx12 = (*reinterpret_cast<const std::uint8_t*>(exeBase + mhw::kRvaIsD3D12Byte) != 0);
     if (isDx12) {
-        RenderD3D12(exeBase, d3dRender, visEnabled, freezeMode, viewState, cfg, showStartupToast);
+        RenderD3D12(exeBase, d3dRender, visEnabled, freezeMode, viewState, cfg, toast);
     } else {
-        RenderD3D11(exeBase, d3dRender, visEnabled, freezeMode, viewState, cfg, showStartupToast);
+        RenderD3D11(exeBase, d3dRender, visEnabled, freezeMode, viewState, cfg, toast);
     }
 }
 

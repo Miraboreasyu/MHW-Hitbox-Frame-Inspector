@@ -59,7 +59,7 @@ void BuildOverlayFrame(std::uintptr_t exeBase,
                        freeze::Mode freezeMode,
                        const app::ViewFilterState& viewState,
                        const app::Config& cfg,
-                       bool showStartupToast,
+                       app::HudToast toast,
                        std::vector<OverlayVertex>& outVerts,
                        FrameStats& outStats);
 
