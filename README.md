@@ -12,11 +12,22 @@
 
 1. 游戏版本：**Monster Hunter: World Iceborne 15.23**（Steam）。
 2. 前置插件：**Stracker's Loader**。
-3. 将压缩包内的 `nativePC` 文件夹解压至游戏根目录，确认最终路径为：
+3. 可选推荐：**[mhw-overlay](https://github.com/Miraboreasyu/mhw-overlay)**（统一 2D 叠加层中间件，`mhw_overlay.dll`；未安装时 100% 自动回退至内置独立 2D HUD 与面板，零依赖运行）。
+4. 将压缩包内的 `nativePC` 文件夹解压至游戏根目录，确认最终路径为：
    ```text
    <游戏根目录>\nativePC\plugins\mhw_hfi.dll
    <游戏根目录>\nativePC\plugins\mhw_hfi.ini
    ```
+
+---
+
+### v1.1.0 更新：统一 `mhw-overlay` 集成（DX11 / DX12 / 4K HDR）
+
+安装 **[Miraboreasyu/mhw-overlay](https://github.com/Miraboreasyu/mhw-overlay)**（`mhw_overlay.dll`）后，本插件会自动接入统一 2D 叠加层框架，并与其它支持 `mhw-overlay` 的插件无缝共存：
+- **统一侧边抽屉页签（`HFI / Hitbox`）**：在键鼠 + 手柄统一导航侧边栏中注册独立页签，按 **`P`** 或发送聊天定型文 **`$show_panel`** 直接打开/切换至 `HFI / Hitbox` 页签，完整覆盖类别开关、地形 `.sbc` 设置、线宽/外观、冻结与 3D 历史时间轴以及怪物部位分区检视器（亦可在常驻只读模式下实时刷新防御帧与部位肉质）。
+- **统一 2D HUD 与投影部位标注**：顶部状态/帧状态 HUD（`hfi.hud`）与 3D→2D 投影怪物部位浮标（`hfi.world2d`）交由 `mhw_overlay.dll` 在 **DX11、DX12 与 4K HDR** 下统一清晰渲染；两项图层均可在 `Overlay -> HUD Widgets` 中单独显隐/调透明度，并自动遵循全局 `CleanScreenshot` 纯净截图模式。
+- **原生 3D `.sbc` 深度裁剪渲染管线完整保留**：自定义 3D `.sbc` Z-Buffer 深度裁剪与 3D 判定框着色器通道保持原样运行于 2D 叠加层之下，并对齐 DX11 `PresentLock (+0x1620) -> ImmediateContextCs (+0x15F8)` 锁序及双向 `Present` Hook 链序安全，避免并发死锁与重复绘制。
+- **100% 独立回退兼容**：未安装 `mhw_overlay.dll` 时，插件自动无感回退到内置独立 2D 渲染与经典 `[P]` 交互面板，所有原有快捷键、手柄面板与聊天触发词行为完全不变。
 
 ---
 
@@ -201,11 +212,22 @@ A real-time hitbox/hurtbox visualization, monster part hitzone & Clutch Claw sof
 
 1. Game version: **Monster Hunter: World Iceborne 15.23** (Steam).
 2. Prerequisite plugin: **Stracker's Loader**.
-3. Extract the `nativePC` folder from the archive into your game root directory and verify the final paths:
+3. Optional companion: **[mhw-overlay](https://github.com/Miraboreasyu/mhw-overlay)** (unified 2D overlay middleware, `mhw_overlay.dll`; if not installed, HFI falls back 100% gracefully to its built-in standalone 2D HUD and panel).
+4. Extract the `nativePC` folder from the archive into your game root directory and verify the final paths:
    ```text
    <MHW Root>\nativePC\plugins\mhw_hfi.dll
    <MHW Root>\nativePC\plugins\mhw_hfi.ini
    ```
+
+---
+
+### What's New in v1.1.0: Unified `mhw-overlay` Integration (DX11 / DX12 / 4K HDR)
+
+When **[Miraboreasyu/mhw-overlay](https://github.com/Miraboreasyu/mhw-overlay)** (`mhw_overlay.dll`) is installed, HFI automatically attaches to the unified 2D overlay middleware and coexists cleanly with other `mhw-overlay` mods:
+- **`"HFI / Hitbox"` Tab in the Unified KB+Gamepad Side Drawer**: Registers a dedicated tab in the unified keyboard + controller side drawer. Pressing **`P`** or sending **`$show_panel`** opens or toggles directly to the `"HFI / Hitbox"` tab with full controls for categories, `.sbc` terrain, appearance, freeze/history timeline, and the Monster Parts Inspector (also live-updating in Pinned Read-Only mode).
+- **Unified 2D HUD & Projected Part Callouts**: Renders the 2D HUD (`hfi.hud`) and 3D-projected Monster Part Callouts (`hfi.world2d`) through `mhw_overlay.dll` across **DX11, DX12, and 4K HDR**. Both layers can be individually toggled or opacity-adjusted under `Overlay -> HUD Widgets` and automatically honor `CleanScreenshot` mode.
+- **Intact Custom 3D `.sbc` Z-Buffer & Hitbox Pass**: Preserves HFI's custom 3D `.sbc` depth-clipped Z-buffer and 3D hitbox shader passes underneath the 2D overlay, with strict DX11 `PresentLock (+0x1620) -> ImmediateContextCs (+0x15F8)` lock-order alignment and dual `Present` hook-order safety.
+- **100% Graceful Standalone Fallback**: When `mhw_overlay.dll` is not installed, HFI seamlessly falls back to its built-in standalone 2D HUD and classic `[P]` interactive panel with zero extra dependencies.
 
 ---
 

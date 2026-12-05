@@ -1521,8 +1521,11 @@ void RenderD3D11(std::uintptr_t exeBase,
                  freeze::Mode freezeMode,
                  const app::ViewFilterState& viewState,
                  const app::Config& cfg,
-                 app::HudToast toast) {
+                 app::HudToast toast,
+                 bool suppress2dOverlay,
+                 bool inspectPartsActive) {
     if (!d3dRender) return;
+    if (*reinterpret_cast<const std::uint8_t*>(d3dRender + mhw::kOffD3DOccludedByte) != 0) return;
     const std::uint32_t scCount = *reinterpret_cast<const std::uint32_t*>(d3dRender + mhw::kOffD3DSwapChainCount);
     if (scCount == 0) return;
 
@@ -1531,8 +1534,12 @@ void RenderD3D11(std::uintptr_t exeBase,
     auto* swap = *reinterpret_cast<IDXGISwapChain* const*>(d3dRender + mhw::kOffD3DSwapChain11);
     if (!dev || !ctx || !swap) return;
 
-    auto* cs = reinterpret_cast<LPCRITICAL_SECTION>(d3dRender + mhw::kOffD3DPresentLock);
-    ::EnterCriticalSection(cs);
+    // Strict lock ordering: PresentLock (+0x1620, outer) -> ImmediateContextCs (+0x15F8, inner),
+    // matching mhw_overlay.dll and rng_tas to eliminate AB-BA deadlock risk on DX11.
+    auto* presentCs = reinterpret_cast<LPCRITICAL_SECTION>(d3dRender + mhw::kOffD3DPresentLock);
+    auto* immCtxCs  = reinterpret_cast<LPCRITICAL_SECTION>(d3dRender + mhw::kOffD3DImmediateContextCs);
+    ::EnterCriticalSection(presentCs);
+    ::EnterCriticalSection(immCtxCs);
 
     ID3D11Texture2D* backBuf = nullptr;
     if (SUCCEEDED(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&backBuf))) && backBuf) {
@@ -1545,7 +1552,8 @@ void RenderD3D11(std::uintptr_t exeBase,
                                 static_cast<float>(td.Width),
                                 static_cast<float>(td.Height),
                                 static_cast<std::uint32_t>(rtvFmt),
-                                visEnabled, freezeMode, viewState, cfg, toast, g_verts, stats);
+                                visEnabled, freezeMode, viewState, cfg, toast, g_verts, stats,
+                                suppress2dOverlay, inspectPartsActive);
 
         if (g_verts.size() >= 3 && g_d3d11.ensure(dev, g_verts.size())) {
             D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
@@ -1801,7 +1809,8 @@ void RenderD3D11(std::uintptr_t exeBase,
         backBuf->Release();
     }
 
-    ::LeaveCriticalSection(cs);
+    ::LeaveCriticalSection(immCtxCs);
+    ::LeaveCriticalSection(presentCs);
 }
 
 void RenderD3D12(std::uintptr_t exeBase,
@@ -1810,7 +1819,9 @@ void RenderD3D12(std::uintptr_t exeBase,
                  freeze::Mode freezeMode,
                  const app::ViewFilterState& viewState,
                  const app::Config& cfg,
-                 app::HudToast toast) {
+                 app::HudToast toast,
+                 bool suppress2dOverlay,
+                 bool inspectPartsActive) {
     if (!d3dRender) return;
     if (*reinterpret_cast<const std::uint8_t*>(d3dRender + mhw::kOffD3DOccludedByte) != 0) return;
     const std::uint32_t scCount = *reinterpret_cast<const std::uint32_t*>(d3dRender + mhw::kOffD3DSwapChainCount);
@@ -1854,7 +1865,8 @@ void RenderD3D12(std::uintptr_t exeBase,
                             static_cast<float>(bbDesc.Width),
                             static_cast<float>(bbDesc.Height),
                             static_cast<std::uint32_t>(rtvFmt),
-                            visEnabled, freezeMode, viewState, cfg, toast, g_verts, stats);
+                            visEnabled, freezeMode, viewState, cfg, toast, g_verts, stats,
+                            suppress2dOverlay, inspectPartsActive);
 
     if (g_verts.size() >= 3 && g_d3d12.ensure(dev, rtvFmt)) {
         const UINT totalVerts = static_cast<UINT>(g_verts.size());
@@ -2142,9 +2154,27 @@ void OnPresent(std::uintptr_t exeBase,
                freeze::Mode freezeMode,
                const app::ViewFilterState& viewState,
                const app::Config& cfg,
-               app::HudToast toast) {
-    if (!exeBase || !d3dRender) return;
-    if (!visEnabled && freezeMode == freeze::Mode::None && !viewState.panelOpen && toast == app::HudToast::None) return;
+               app::HudToast toast,
+               bool suppress2dOverlay,
+               bool inspectPartsActive,
+               float fallbackScreenW,
+               float fallbackScreenH) {
+    if (!exeBase) return;
+
+    // When hosted by mhw_overlay.dll and 3D visualization is OFF, zero 3D geometry is emitted:
+    // skip D3D11/D3D12 entirely and refresh only the lightweight 2D HUD / Monster Parts snapshot!
+    if (suppress2dOverlay && !visEnabled) {
+        coll::RefreshHudOnlySnapshot(exeBase, fallbackScreenW, fallbackScreenH,
+                                     false, freezeMode, viewState, cfg, toast, inspectPartsActive);
+        return;
+    }
+
+    if (!visEnabled && freezeMode == freeze::Mode::None && !viewState.panelOpen &&
+        toast == app::HudToast::None && !inspectPartsActive) {
+        return;
+    }
+
+    if (!d3dRender) return;
 
     if (g_verts.capacity() < 65536) {
         g_verts.reserve(65536);
@@ -2152,9 +2182,11 @@ void OnPresent(std::uintptr_t exeBase,
 
     const bool isDx12 = (*reinterpret_cast<const std::uint8_t*>(exeBase + mhw::kRvaIsD3D12Byte) != 0);
     if (isDx12) {
-        RenderD3D12(exeBase, d3dRender, visEnabled, freezeMode, viewState, cfg, toast);
+        RenderD3D12(exeBase, d3dRender, visEnabled, freezeMode, viewState, cfg, toast,
+                    suppress2dOverlay, inspectPartsActive);
     } else {
-        RenderD3D11(exeBase, d3dRender, visEnabled, freezeMode, viewState, cfg, toast);
+        RenderD3D11(exeBase, d3dRender, visEnabled, freezeMode, viewState, cfg, toast,
+                    suppress2dOverlay, inspectPartsActive);
     }
 }
 

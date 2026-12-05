@@ -40,7 +40,96 @@ struct EmInspectorCounts {
     std::uint32_t monsterCount = 0;
 };
 
+struct PartLabel2D {
+    float         sx           = 0.0f;
+    float         sy           = 0.0f;
+    std::uint8_t  colorIdx     = 0;
+    std::int8_t   extract      = -1;
+    std::int16_t  slash        = -1;
+    std::int16_t  blunt        = -1;
+    std::int16_t  shot         = -1;
+    std::int16_t  fire         = -1;
+    std::int16_t  water        = -1;
+    std::int16_t  thunder      = -1;
+    std::int16_t  ice          = -1;
+    std::int16_t  dragon       = -1;
+    bool          hasExt       = false;
+    bool          hasPhys      = false;
+    bool          hasElem      = false;
+    bool          tenderized   = false;
+    bool          isNoClaw     = false;
+    bool          isAuxCenter  = false;
+    char          shortTag[16]{};
+};
+
+struct EmPartRowSnapshot {
+    std::uint8_t  colorIdx    = 0;
+    std::int8_t   extract     = -1;
+    std::int16_t  slash       = -1;
+    std::int16_t  blunt       = -1;
+    std::int16_t  shot        = -1;
+    std::int16_t  fire        = -1;
+    std::int16_t  water       = -1;
+    std::int16_t  thunder     = -1;
+    std::int16_t  ice         = -1;
+    std::int16_t  dragon      = -1;
+    std::uint16_t hurtCount   = 0;
+    std::uint16_t pushCount   = 0;
+    bool          tenderized  = false;
+    bool          isNoClaw    = false;
+    bool          isAuxCenter = false;
+    char          shortTag[16]{};
+    char          rowLabel[36]{};
+};
+
+struct EmInspectorPublicSnapshot {
+    bool              hasTarget    = false;
+    bool              targetLarge  = false;
+    std::uint32_t     monsterCount = 0;
+    std::uint32_t     targetSlot   = 0;
+    std::uint32_t     partCount    = 0;
+    char              targetName[32]{};
+    EmPartRowSnapshot parts[app::kMaxEmParts]{};
+};
+
+struct Overlay2DSnapshot {
+    bool                      valid                 = false;
+    bool                      visEnabled            = false;
+    bool                      hasCamera             = false;
+    bool                      showingHistFocal      = false;
+    bool                      anySceneMod           = false;
+    bool                      activeHideEm          = false;
+    bool                      activeHideSt          = false;
+    bool                      activePure3D          = false;
+    freeze::Mode              freezeMode            = freeze::Mode::None;
+    app::HudToast             toast                 = app::HudToast::None;
+    float                     screenW               = 1920.0f;
+    float                     screenH               = 1080.0f;
+    float                     dispX                 = 0.0f;
+    float                     dispY                 = 0.0f;
+    float                     dispW                 = 1920.0f;
+    float                     dispH                 = 1080.0f;
+    FrameStats                stats{};
+    std::uint32_t             histCount             = 0;
+    std::uint32_t             histScrub             = 0;
+    std::uint32_t             wantedStack           = 0;
+    bool                      plDefValid            = false;
+    std::uint8_t              plDefState            = 0;
+    int                       plDefFramesRemaining  = 0;
+    int                       plDefSecondsRemaining = 0;
+    char                      plDefBadge[32]{};
+    float                     plDefRgb[3]{0.72f, 0.88f, 0.98f};
+    std::uint32_t             partLabelCount        = 0;
+    PartLabel2D               partLabels[app::kMaxEmParts]{};
+    EmInspectorPublicSnapshot emInspector{};
+};
+
 EmInspectorCounts GetLastEmInspectorCounts() noexcept;
+const Overlay2DSnapshot& GetLastOverlay2DSnapshot() noexcept;
+void GetEmPartPaletteRgb(std::uint8_t idx, float outRgb[3]) noexcept;
+void GetElemPaletteRgb(int elemIdx, float outRgb[3]) noexcept;
+void GetExtractPaletteRgb(std::int8_t ext, float outRgb[3]) noexcept;
+const char* ExtractTagStr(std::int8_t ext) noexcept;
 
 // 3D Hitbox Frame History (Ring Buffer for -1F/+1F scrubbing & Multi-Frame Onion-Skin stacking)
 std::uint32_t HistFrameCount() noexcept;
@@ -51,6 +140,8 @@ void HistJumpLive() noexcept;
 void ResetHistory() noexcept;
 
 // Builds optional fullscreen collision backdrop + 3D wireframe quads + 2D HUD & [P] Filter Panel.
+// When suppress2dOverlay is true (hosted by mhw_overlay.dll), emits only 3D passes (Pass 1..3a)
+// and snapshots projected 2D part callouts + HUD/inspector readouts into GetLastOverlay2DSnapshot().
 void BuildOverlayFrame(std::uintptr_t exeBase,
                        float screenW,
                        float screenH,
@@ -61,6 +152,20 @@ void BuildOverlayFrame(std::uintptr_t exeBase,
                        const app::Config& cfg,
                        app::HudToast toast,
                        std::vector<OverlayVertex>& outVerts,
-                       FrameStats& outStats);
+                       FrameStats& outStats,
+                       bool suppress2dOverlay = false,
+                       bool inspectPartsActive = false);
+
+// Lightweight HUD/Inspector-only snapshot refresh when visEnabled is false and hosted by mhw_overlay.dll
+// (zero D3D11/D3D12 resource touch, zero vertex emission).
+void RefreshHudOnlySnapshot(std::uintptr_t exeBase,
+                            float screenW,
+                            float screenH,
+                            bool visEnabled,
+                            freeze::Mode freezeMode,
+                            const app::ViewFilterState& viewState,
+                            const app::Config& cfg,
+                            app::HudToast toast,
+                            bool inspectPartsActive);
 
 } // namespace coll

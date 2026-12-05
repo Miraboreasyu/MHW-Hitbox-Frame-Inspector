@@ -29,6 +29,7 @@
 #include "mhw_addresses.h"
 #include "overlay_renderer.h"
 #include "scene_visibility.h"
+#include "unified_overlay.h"
 
 #include <windows.h>
 #include <atomic>
@@ -74,13 +75,14 @@ enum KeyActionBit : std::uint16_t {
 };
 
 enum PresentWorkBit : std::uint8_t {
-    kWorkInitKbHook   = 0x01,
-    kWorkStartupToast = 0x02,
-    kWorkHotkeyGuard  = 0x04,
-    kWorkVisEnabled   = 0x08,
-    kWorkFreezeActive = 0x10,
-    kWorkPanelOpen    = 0x20,
-    kWorkFallbackPoll = 0x40
+    kWorkInitKbHook     = 0x01,
+    kWorkStartupToast   = 0x02,
+    kWorkHotkeyGuard    = 0x04,
+    kWorkVisEnabled     = 0x08,
+    kWorkFreezeActive   = 0x10,
+    kWorkPanelOpen      = 0x20,
+    kWorkFallbackPoll   = 0x40,
+    kWorkOverlayAcquire = 0x80
 };
 
 enum PanelCmdBit : std::uint32_t {
@@ -125,6 +127,11 @@ app::HudToast              g_activeToast        = app::HudToast::Startup;
 std::atomic<bool>          g_pluginSuspended{false};
 bool                       g_savedVisBeforeSuspend = false;
 int                        g_heldWatchdog       = 0;
+std::uintptr_t             g_lastD3DRender      = 0;
+std::uint32_t              g_ovlAcquireFrameDiv = 0;
+std::uint32_t              g_ovlAcquireRetries  = 0;
+thread_local bool          g_processedInOverlayCb  = false;
+thread_local bool          g_processedInHfiPresent = false;
 
 struct GamepadPanelNavState {
     std::uint32_t prevBtns       = 0;
@@ -260,6 +267,7 @@ void __fastcall Hook_KeyboardUpdateState(std::uintptr_t kb, std::uint32_t* keyBi
     g_origKbUpdateState(kb, keyBits);
     if (!keyBits) return;
     if (g_pluginSuspended.load(std::memory_order_relaxed)) return;
+    if (ovl::IsCapturingKeyboard()) return;
 
     const bool blockCam  = g_cfg.blockCameraKeys;
     const bool panelOpen = g_panelOpenAtomic.load(std::memory_order_relaxed);
@@ -596,7 +604,7 @@ void PollXInputPanelFallbackIfPaused(bool seedOnly) noexcept {
 
 LRESULT CALLBACK GameKeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
     if (code == HC_ACTION && wParam > 0 && wParam < 256) {
-        if (IsGameTextInputActive(g_exeBase)) {
+        if (IsGameTextInputActive(g_exeBase) || ovl::IsCapturingKeyboard()) {
             g_heldKeyMask.store(0, std::memory_order_relaxed);
             g_suppressedCamVkMask.store(0, std::memory_order_relaxed);
             return ::CallNextHookEx(g_kbHook, code, wParam, lParam);
@@ -1132,12 +1140,94 @@ void ApplyPanelCommands(std::uint32_t cmds) noexcept {
     }
 }
 
-__declspec(noinline) void ProcessPresentWork(std::uintptr_t d3dRender) {
-    if (!d3dRender || !g_exeBase) return;
+std::uintptr_t ResolveD3DRenderSEH(std::uintptr_t exeBase) noexcept {
+    if (!exeBase) return 0;
+    __try {
+        const std::uintptr_t mhRender = *reinterpret_cast<const std::uintptr_t*>(
+            exeBase + mhw::kRvaSMhRenderInstance);
+        if (mhRender < 0x100000ULL || mhRender > 0x00007FFFFFFF0000ULL || (mhRender & 0x7ULL) != 0ULL) {
+            return 0;
+        }
+        const std::uintptr_t d3d = *reinterpret_cast<const std::uintptr_t*>(
+            mhRender + mhw::kOffRenderD3DRender);
+        if (d3d < 0x100000ULL || d3d > 0x00007FFFFFFF0000ULL || (d3d & 0x7ULL) != 0ULL) {
+            return 0;
+        }
+        return d3d;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+void TogglePluginSuspendedFromHost() noexcept {
+    g_edgeKeyMask.fetch_or(kKeyTogglePlugin, std::memory_order_release);
+    g_presentWorkMask.fetch_or(kWorkHotkeyGuard, std::memory_order_release);
+}
+
+void SetVisEnabledFromHost(bool enabled) noexcept {
+    if (enabled) {
+        g_presentWorkMask.fetch_or(kWorkVisEnabled | kWorkHotkeyGuard, std::memory_order_release);
+    } else {
+        g_presentWorkMask.fetch_and(static_cast<std::uint8_t>(~kWorkVisEnabled), std::memory_order_release);
+        g_presentWorkMask.fetch_or(kWorkHotkeyGuard, std::memory_order_release);
+        if (freeze::CurrentMode() == freeze::Mode::None) {
+            coll::ResetHistory();
+        }
+    }
+}
+
+void SyncSceneAndWorkBitsFromHost() noexcept {
+    if (freeze::CurrentMode() != freeze::Mode::None) {
+        g_presentWorkMask.fetch_or(kWorkFreezeActive, std::memory_order_release);
+    } else {
+        g_presentWorkMask.fetch_and(static_cast<std::uint8_t>(~kWorkFreezeActive), std::memory_order_release);
+    }
+    const bool vis = ((g_presentWorkMask.load(std::memory_order_relaxed) & kWorkVisEnabled) != 0);
+    if (g_exeBase) {
+        scene::SyncState(g_exeBase,
+                         vis && g_viewState.hideMonster,
+                         vis ? g_viewState.stageHide : app::StageHideMode::Off,
+                         vis ? g_viewState.backdrop  : app::BackdropMode::Off);
+    }
+    g_presentWorkMask.fetch_or(kWorkHotkeyGuard, std::memory_order_release);
+}
+
+__declspec(noinline) void ProcessPresentWork(std::uintptr_t d3dRender,
+                                             bool fromOverlayCb = false,
+                                             float ovlScreenW = 1920.0f,
+                                             float ovlScreenH = 1080.0f,
+                                             bool inspectPartsActive = false,
+                                             bool forceHudRefresh = false) {
+    if (!g_exeBase) return;
+    if (!d3dRender) d3dRender = ResolveD3DRenderSEH(g_exeBase);
+    if (!d3dRender && !fromOverlayCb) return;
 
     std::uint8_t work = g_presentWorkMask.load(std::memory_order_acquire);
 
-    if ((work & kWorkInitKbHook) != 0) {
+    // Lazy mhw_overlay.dll acquisition (Stracker's Loader loads mhw_hfi.dll before mhw_overlay.dll!)
+    if ((work & kWorkOverlayAcquire) != 0) {
+        if (g_ovlAcquireFrameDiv == 0U || (g_ovlAcquireFrameDiv % 30U) == 0U) {
+            if (ovl::TryAcquireAndRegister()) {
+                g_presentWorkMask.fetch_and(static_cast<std::uint8_t>(~kWorkOverlayAcquire), std::memory_order_release);
+                if (g_viewState.panelOpen) {
+                    g_viewState.panelOpen = false;
+                    g_panelOpenAtomic.store(false, std::memory_order_release);
+                }
+            } else if (++g_ovlAcquireRetries >= 120U) {
+                // Stop polling after ~60s if mhw_overlay.dll is not installed (0-idle-overhead standalone mode)
+                g_presentWorkMask.fetch_and(static_cast<std::uint8_t>(~kWorkOverlayAcquire), std::memory_order_release);
+            }
+        }
+        ++g_ovlAcquireFrameDiv;
+    }
+
+    const bool hostedByOverlay = ovl::IsHosted();
+    if (hostedByOverlay && g_viewState.panelOpen) {
+        g_viewState.panelOpen = false;
+        g_panelOpenAtomic.store(false, std::memory_order_release);
+    }
+
+    if ((work & kWorkInitKbHook) != 0 && d3dRender != 0) {
         if (!g_loggedBackend) {
             g_loggedBackend = true;
             const bool dx12 = (*reinterpret_cast<const std::uint8_t*>(g_exeBase + mhw::kRvaIsD3D12Byte) != 0);
@@ -1269,7 +1359,16 @@ __declspec(noinline) void ProcessPresentWork(std::uintptr_t d3dRender) {
             }
         }
         if (toast != app::HudToast::None && g_viewState.showOverlay) {
-            render::OnPresent(g_exeBase, d3dRender, false, freeze::Mode::None, g_viewState, g_cfg, toast);
+            render::OnPresent(g_exeBase, d3dRender, false, freeze::Mode::None, g_viewState, g_cfg, toast,
+                              hostedByOverlay, false, ovlScreenW, ovlScreenH);
+        } else if (hostedByOverlay) {
+            const coll::Overlay2DSnapshot& prevSnap = coll::GetLastOverlay2DSnapshot();
+            if (prevSnap.valid && (prevSnap.visEnabled || prevSnap.freezeMode != freeze::Mode::None ||
+                                   prevSnap.toast != app::HudToast::None)) {
+                coll::RefreshHudOnlySnapshot(g_exeBase, ovlScreenW, ovlScreenH,
+                                             false, freeze::Mode::None, g_viewState, g_cfg,
+                                             app::HudToast::None, false);
+            }
         }
         return;
     }
@@ -1356,13 +1455,19 @@ __declspec(noinline) void ProcessPresentWork(std::uintptr_t d3dRender) {
         }
 
         if ((edges & kKeyFilter) != 0) {
-            if (!g_viewState.panelOpen) {
-                // Opportunistically hot-reload mhw_hfi.ini on panel open (zero polling!)
+            if (hostedByOverlay) {
                 RefreshHotRuntimeConfig();
+                ovl::ToggleHfiTabInPanel();
+                app::Log("hotkey: toggled HFI / Hitbox tab in mhw_overlay");
+            } else {
+                if (!g_viewState.panelOpen) {
+                    // Opportunistically hot-reload mhw_hfi.ini on panel open (zero polling!)
+                    RefreshHotRuntimeConfig();
+                }
+                g_viewState.panelOpen = !g_viewState.panelOpen;
+                g_panelOpenAtomic.store(g_viewState.panelOpen, std::memory_order_release);
+                app::Log("hotkey: Filter & Scene Panel %s", g_viewState.panelOpen ? "OPEN" : "CLOSED");
             }
-            g_viewState.panelOpen = !g_viewState.panelOpen;
-            g_panelOpenAtomic.store(g_viewState.panelOpen, std::memory_order_release);
-            app::Log("hotkey: Filter & Scene Panel %s", g_viewState.panelOpen ? "OPEN" : "CLOSED");
         }
 
         if ((edges & kKeyQuickPreset) != 0) {
@@ -1428,26 +1533,62 @@ __declspec(noinline) void ProcessPresentWork(std::uintptr_t d3dRender) {
 
     const bool needOverlayDraw = g_viewState.showOverlay &&
                                  (freezeMode != freeze::Mode::None || toast != app::HudToast::None);
-    if (vis || g_viewState.panelOpen || needOverlayDraw) {
+    if (vis || g_viewState.panelOpen || needOverlayDraw || (hostedByOverlay && (inspectPartsActive || forceHudRefresh))) {
         render::OnPresent(g_exeBase,
                           d3dRender,
                           vis,
                           freezeMode,
                           g_viewState,
                           g_cfg,
-                          toast);
+                          toast,
+                          hostedByOverlay,
+                          inspectPartsActive,
+                          ovlScreenW,
+                          ovlScreenH);
+    } else if (hostedByOverlay) {
+        const coll::Overlay2DSnapshot& prevSnap = coll::GetLastOverlay2DSnapshot();
+        if (prevSnap.valid && (prevSnap.visEnabled || prevSnap.freezeMode != freeze::Mode::None ||
+                               prevSnap.toast != app::HudToast::None || prevSnap.anySceneMod)) {
+            coll::RefreshHudOnlySnapshot(g_exeBase, ovlScreenW, ovlScreenH,
+                                         false, freeze::Mode::None, g_viewState, g_cfg,
+                                         app::HudToast::None, false);
+        }
     }
+}
+
+void OnPreOverlayRenderCallback(float screenW, float screenH, bool inspectPartsActive, bool forceHudRefresh) {
+    if (g_processedInHfiPresent || g_processedInOverlayCb) return;
+    if (!g_exeBase) return;
+    const std::uint8_t work = g_presentWorkMask.load(std::memory_order_relaxed);
+    if (work == 0U && !inspectPartsActive && !forceHudRefresh) return;
+
+    const std::uintptr_t d3dRender = g_lastD3DRender ? g_lastD3DRender : ResolveD3DRenderSEH(g_exeBase);
+    ProcessPresentWork(d3dRender, true, screenW, screenH, inspectPartsActive, forceHudRefresh);
+    g_processedInOverlayCb = true;
 }
 
 std::uint64_t __fastcall Hook_D3DPresent(std::uintptr_t d3dRender,
                                          std::uint64_t rdx,
                                          std::uint64_t r8,
                                          std::uint64_t r9) {
+    g_lastD3DRender = d3dRender;
+
+    // If mhw_overlay.dll sits outer on cD3DRender::present, its pre-ImGui callback already ran
+    // ProcessPresentWork + the 3D Z-buffer pass underneath ImGui for this frame!
+    if (g_processedInOverlayCb) {
+        g_processedInOverlayCb = false;
+        return g_origPresent(d3dRender, rdx, r8, r9);
+    }
+
     // 1-byte relaxed check + tail-jump when idle!
     if (g_presentWorkMask.load(std::memory_order_relaxed) != 0) {
-        ProcessPresentWork(d3dRender);
+        ProcessPresentWork(d3dRender, false, 1920.0f, 1080.0f, ovl::IsPartsSectionOpen());
     }
-    return g_origPresent(d3dRender, rdx, r8, r9);
+
+    g_processedInHfiPresent = true;
+    const std::uint64_t ret = g_origPresent(d3dRender, rdx, r8, r9);
+    g_processedInHfiPresent = false;
+    return ret;
 }
 
 bool HasValidOrChainedPrologue(std::uintptr_t site, const std::uint8_t* expected, std::size_t n) {
@@ -1651,9 +1792,28 @@ bool TryInstallHooks(HMODULE exe) {
     g_viewState.histStackIdx   = g_cfg.startHistStackIdx;
     g_viewState.histStackScope = g_cfg.startHistStackScope;
 
-    std::uint8_t initialWork = kWorkInitKbHook;
+    std::uint8_t initialWork = kWorkInitKbHook | kWorkOverlayAcquire;
     if (g_cfg.showHudBanner) initialWork |= kWorkStartupToast;
     if (g_cfg.startVisOn)    initialWork |= kWorkVisEnabled;
+
+    ovl::HostCallbacks hostCb{};
+    hostCb.GetExeBase           = []() noexcept -> std::uintptr_t { return g_exeBase; };
+    hostCb.GetConfig            = []() noexcept -> app::Config* { return &g_cfg; };
+    hostCb.GetViewState         = []() noexcept -> app::ViewFilterState* { return &g_viewState; };
+    hostCb.IsVisEnabled         = []() noexcept -> bool {
+        return (g_presentWorkMask.load(std::memory_order_relaxed) & kWorkVisEnabled) != 0;
+    };
+    hostCb.SetVisEnabled        = &SetVisEnabledFromHost;
+    hostCb.IsSuspended          = []() noexcept -> bool {
+        return g_pluginSuspended.load(std::memory_order_relaxed);
+    };
+    hostCb.ToggleSuspended      = &TogglePluginSuspendedFromHost;
+    hostCb.OnPreOverlayRender   = &OnPreOverlayRenderCallback;
+    hostCb.SyncSceneAndWorkBits = &SyncSceneAndWorkBitsFromHost;
+    ovl::Init(hostCb);
+    if (ovl::TryAcquireAndRegister()) {
+        initialWork = static_cast<std::uint8_t>(initialWork & ~kWorkOverlayAcquire);
+    }
     g_presentWorkMask.store(initialWork, std::memory_order_release);
 
     if (!hook::FinalizeAndInstallPresentHook()) {
@@ -1714,6 +1874,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         HANDLE th = ::CreateThread(nullptr, 0, InitWorker, nullptr, 0, nullptr);
         if (th) ::CloseHandle(th);
     } else if (reason == DLL_PROCESS_DETACH && reserved == nullptr) {
+        ovl::Shutdown();
         if (g_kbHook) {
             ::UnhookWindowsHookEx(g_kbHook);
             g_kbHook = nullptr;

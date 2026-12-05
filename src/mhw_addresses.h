@@ -256,8 +256,9 @@ constexpr std::size_t kOffD3DSwapHwnd         = 0x1460;
 constexpr std::size_t kOffD3DSwapChain12      = 0x1470;
 constexpr std::size_t kOffD3DOccludedByte     = 0x1482;
 constexpr std::size_t kOffD3DSwapChain11      = 0x1488;
-constexpr std::size_t kOffD3DSwapChainCount   = 0x14A0;
-constexpr std::size_t kOffD3DPresentLock      = 0x1620;
+constexpr std::size_t kOffD3DSwapChainCount     = 0x14A0;
+constexpr std::size_t kOffD3DImmediateContextCs = 0x15F8; // CRITICAL_SECTION (inner lock; matches mhw_overlay & rng_tas)
+constexpr std::size_t kOffD3DPresentLock        = 0x1620; // CRITICAL_SECTION (outer lock)
 
 // ---- sCamera / Viewport / uMhCamera Offsets ----
 constexpr std::size_t kOffSCamInterpRate      = 0x44;  // float sub-frame camera lerp factor (0x14228f3b0)

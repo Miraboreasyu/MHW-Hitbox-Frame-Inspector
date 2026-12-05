@@ -323,6 +323,7 @@ constexpr std::uint32_t kMaxEmRawGeoms = 512;
 EmRawGeomCand       g_emRawGeoms[kMaxEmRawGeoms]{};
 EmInspectorSnapshot g_emInspector{};
 EmInspectorCounts   g_lastEmCounts{};
+Overlay2DSnapshot   g_lastOverlay2DSnap{};
 
 struct PlayerFrameReadout {
     bool valid = false;
@@ -2391,7 +2392,8 @@ void HarvestMonstersWithPartFilter(std::uintptr_t sEnemy,
                                    std::uintptr_t exeBase,
                                    std::uintptr_t exeEnd,
                                    const app::ViewFilterState& viewState,
-                                   RawSnapshot& snap) {
+                                   RawSnapshot& snap,
+                                   bool forceInspector = false) {
     g_emInspector = EmInspectorSnapshot{};
     if (!IsAlignedPtr(sEnemy)) {
         g_lastEmCounts = EmInspectorCounts{};
@@ -2487,9 +2489,9 @@ void HarvestMonstersWithPartFilter(std::uintptr_t sEnemy,
     FormatMonsterIdent(list[targetIdx].em, list[targetIdx].emId, list[targetIdx].subId,
                        exeBase, exeEnd, g_emInspector.targetName);
 
-    const bool filterActive = (viewState.emPartMode != app::EmPartMode::Off);
-    const bool soloTarget   = filterActive && (viewState.emTargetScope != 1);
-    const bool needInspector = filterActive || (viewState.panelOpen && viewState.panelPage == 1);
+    const bool filterActive  = (viewState.emPartMode != app::EmPartMode::Off);
+    const bool soloTarget    = filterActive && (viewState.emTargetScope != 1);
+    const bool needInspector = filterActive || forceInspector || (viewState.panelOpen && viewState.panelPage == 1);
 
     if (!filterActive && !needInspector) {
         if (emitShapes) {
@@ -3319,7 +3321,8 @@ void CollectSnapshotSEH(std::uintptr_t exeBase,
                         const app::ViewFilterState& viewState,
                         float sbcRadiusWorldUnits,
                         bool includeAuxSbc,
-                        RawSnapshot* outSnap) {
+                        RawSnapshot* outSnap,
+                        bool forceInspector = false) {
     const std::uint32_t    visMask = viewState.visMask;
     const app::SbcMeshTier sbcTier = viewState.sbcTier;
     outSnap->hasCamera       = false;
@@ -3421,11 +3424,11 @@ void CollectSnapshotSEH(std::uintptr_t exeBase,
             }
         }
 
-        const bool inspectOnly = !collectShapes && viewState.panelOpen && (viewState.panelPage == 1);
+        const bool inspectOnly = !collectShapes && (forceInspector || (viewState.panelOpen && (viewState.panelPage == 1)));
         if (!collectShapes) {
             if (inspectOnly) {
                 const std::uintptr_t sEnemy = *reinterpret_cast<const std::uintptr_t*>(exeBase + mhw::kRvaSEnemyInstance);
-                HarvestMonstersWithPartFilter(sEnemy, false, exeBase, exeEnd, viewState, *outSnap);
+                HarvestMonstersWithPartFilter(sEnemy, false, exeBase, exeEnd, viewState, *outSnap, true);
             }
             return;
         }
@@ -3480,11 +3483,12 @@ void CollectSnapshotSEH(std::uintptr_t exeBase,
             }
         }
         const bool needEmInspector = (viewState.emPartMode != app::EmPartMode::Off) ||
+                                     forceInspector ||
                                      (viewState.panelOpen && viewState.panelPage == 1);
         if (!outSnap->hasCamera || (visMask & app::kCatMaskAll) == 0) {
             if (needEmInspector) {
                 const std::uintptr_t sEnemy = *reinterpret_cast<const std::uintptr_t*>(exeBase + mhw::kRvaSEnemyInstance);
-                HarvestMonstersWithPartFilter(sEnemy, false, exeBase, exeEnd, viewState, *outSnap);
+                HarvestMonstersWithPartFilter(sEnemy, false, exeBase, exeEnd, viewState, *outSnap, needEmInspector);
             }
             return;
         }
@@ -3503,7 +3507,7 @@ void CollectSnapshotSEH(std::uintptr_t exeBase,
         if (entityBits == 0) {
             if (needEmInspector) {
                 const std::uintptr_t sEnemy = *reinterpret_cast<const std::uintptr_t*>(exeBase + mhw::kRvaSEnemyInstance);
-                HarvestMonstersWithPartFilter(sEnemy, false, exeBase, exeEnd, viewState, *outSnap);
+                HarvestMonstersWithPartFilter(sEnemy, false, exeBase, exeEnd, viewState, *outSnap, needEmInspector);
             }
             return;
         }
@@ -3534,7 +3538,7 @@ void CollectSnapshotSEH(std::uintptr_t exeBase,
         const bool wantAnyMonster = (visMask & (app::kCatEmHurtbox | app::kCatEmHitbox | app::kCatPushbox)) != 0;
         const std::uintptr_t sEnemy = *reinterpret_cast<const std::uintptr_t*>(exeBase + mhw::kRvaSEnemyInstance);
         if ((wantAnyMonster || needEmInspector) && IsAlignedPtr(sEnemy)) {
-            HarvestMonstersWithPartFilter(sEnemy, wantAnyMonster, exeBase, exeEnd, viewState, *outSnap);
+            HarvestMonstersWithPartFilter(sEnemy, wantAnyMonster, exeBase, exeEnd, viewState, *outSnap, needEmInspector);
         }
 
         // 5. Fast O(1)-cached sMhUnit Traversal (weapons, shells, Palico, map gimmicks, VFX)
@@ -5705,10 +5709,181 @@ void EmitEntityShapes(std::vector<OverlayVertex>& outVerts,
     }
 }
 
+void PopulateEmInspectorPublic(EmInspectorPublicSnapshot& out) noexcept {
+    out = EmInspectorPublicSnapshot{};
+    out.hasTarget    = g_emInspector.hasTarget;
+    out.targetLarge  = g_emInspector.targetLarge;
+    out.monsterCount = g_emInspector.monsterCount;
+    out.targetSlot   = g_emInspector.targetSlot;
+    out.partCount    = (g_emInspector.partCount <= static_cast<std::uint32_t>(app::kMaxEmParts))
+                           ? g_emInspector.partCount
+                           : static_cast<std::uint32_t>(app::kMaxEmParts);
+    std::memcpy(out.targetName, g_emInspector.targetName, sizeof(out.targetName));
+    for (std::uint32_t i = 0; i < out.partCount; ++i) {
+        const EmPartSlotInfo& src = g_emInspector.parts[i];
+        EmPartRowSnapshot&    dst = out.parts[i];
+        dst.colorIdx    = src.colorIdx;
+        dst.extract     = src.extract;
+        dst.slash       = src.slash;
+        dst.blunt       = src.blunt;
+        dst.shot        = src.shot;
+        dst.fire        = src.fire;
+        dst.water       = src.water;
+        dst.thunder     = src.thunder;
+        dst.ice         = src.ice;
+        dst.dragon      = src.dragon;
+        dst.hurtCount   = src.hurtCount;
+        dst.pushCount   = src.pushCount;
+        dst.tenderized  = src.tenderized;
+        dst.isNoClaw    = src.isNoClaw;
+        dst.isAuxCenter = src.isAuxCenter;
+        std::memcpy(dst.shortTag, src.shortTag, sizeof(dst.shortTag));
+        std::memcpy(dst.rowLabel, src.rowLabel, sizeof(dst.rowLabel));
+    }
+}
+
+void PopulateProjectedPartLabels2D(Overlay2DSnapshot& outSnap,
+                                   const LineProjector& proj,
+                                   const app::ViewFilterState& vs) noexcept {
+    outSnap.partLabelCount = 0;
+    if (vs.emPartMode == app::EmPartMode::Off || vs.emLabelMode == app::EmPartLabelMode::Off) return;
+    if (!g_emInspector.hasTarget || g_emInspector.partCount == 0) return;
+
+    const bool wantPush = (vs.visMask & app::kCatPushbox) != 0U;
+    const bool showPhys = (vs.emLabelMode == app::EmPartLabelMode::Full ||
+                           vs.emLabelMode == app::EmPartLabelMode::PhysOnly);
+    const bool showElem = (vs.emLabelMode == app::EmPartLabelMode::Full);
+
+    for (std::uint32_t s = 0; s < g_emInspector.partCount && s < static_cast<std::uint32_t>(app::kMaxEmParts); ++s) {
+        if ((vs.emPartMask & (1U << s)) == 0U) continue;
+        const EmPartSlotInfo& ps = g_emInspector.parts[s];
+        if (ps.anchorWeight <= 1e-4f) continue;
+        if (ps.isAuxCenter && ps.hurtCount == 0 && !wantPush) continue;
+
+        const float invW = 1.0f / ps.anchorWeight;
+        const Vec3 worldPt{ps.anchorSum[0] * invW, ps.anchorSum[1] * invW, ps.anchorSum[2] * invW};
+        float sx = 0.0f, sy = 0.0f;
+        if (!proj.projectPoint2D(worldPt, sx, sy, nullptr)) continue;
+
+        PartLabel2D& lbl = outSnap.partLabels[outSnap.partLabelCount++];
+        lbl = PartLabel2D{};
+        lbl.sx          = sx;
+        lbl.sy          = sy;
+        lbl.colorIdx    = ps.colorIdx;
+        lbl.extract     = ps.extract;
+        lbl.slash       = ps.slash;
+        lbl.blunt       = ps.blunt;
+        lbl.shot        = ps.shot;
+        lbl.fire        = ps.fire;
+        lbl.water       = ps.water;
+        lbl.thunder     = ps.thunder;
+        lbl.ice         = ps.ice;
+        lbl.dragon      = ps.dragon;
+        lbl.hasExt      = (!ps.isNoClaw && !ps.isAuxCenter && ps.extract >= 0 && ps.extract <= 3);
+        lbl.hasPhys     = (showPhys && !ps.isNoClaw && !ps.isAuxCenter && ps.slash >= 0);
+        lbl.hasElem     = (showElem && !ps.isNoClaw && !ps.isAuxCenter && ps.fire >= 0);
+        lbl.tenderized  = ps.tenderized;
+        lbl.isNoClaw    = ps.isNoClaw;
+        lbl.isAuxCenter = ps.isAuxCenter;
+        std::memcpy(lbl.shortTag, ps.shortTag, sizeof(lbl.shortTag));
+    }
+}
+
+void PopulateOverlay2DSnapshotBase(Overlay2DSnapshot& outSnap,
+                                   float screenW,
+                                   float screenH,
+                                   float dispX,
+                                   float dispY,
+                                   float dispW,
+                                   float dispH,
+                                   bool visEnabled,
+                                   bool hasCamera,
+                                   bool showingHistFocal,
+                                   bool anySceneMod,
+                                   bool activeHideEm,
+                                   bool activeHideSt,
+                                   bool activePure3D,
+                                   freeze::Mode freezeMode,
+                                   app::HudToast toast,
+                                   const FrameStats& stats,
+                                   std::uint32_t wantedStack,
+                                   const PlayerFrameReadout& activePlDef) noexcept {
+    outSnap.valid            = true;
+    outSnap.visEnabled       = visEnabled;
+    outSnap.hasCamera        = hasCamera;
+    outSnap.showingHistFocal = showingHistFocal;
+    outSnap.anySceneMod      = anySceneMod;
+    outSnap.activeHideEm     = activeHideEm;
+    outSnap.activeHideSt     = activeHideSt;
+    outSnap.activePure3D     = activePure3D;
+    outSnap.freezeMode       = freezeMode;
+    outSnap.toast            = toast;
+    outSnap.screenW          = screenW;
+    outSnap.screenH          = screenH;
+    outSnap.dispX            = dispX;
+    outSnap.dispY            = dispY;
+    outSnap.dispW            = dispW;
+    outSnap.dispH            = dispH;
+    outSnap.stats            = stats;
+    outSnap.histCount        = g_hist.count;
+    outSnap.histScrub        = g_hist.scrubOffset;
+    outSnap.wantedStack      = wantedStack;
+
+    outSnap.plDefValid            = activePlDef.valid;
+    outSnap.plDefState            = static_cast<std::uint8_t>(activePlDef.state);
+    outSnap.plDefFramesRemaining  = activePlDef.framesRemaining;
+    outSnap.plDefSecondsRemaining = activePlDef.secondsRemaining;
+    std::memcpy(outSnap.plDefBadge, activePlDef.badge, sizeof(outSnap.plDefBadge));
+    if (activePlDef.valid) {
+        float dummyHt = 0.0f;
+        Color4 srgb = PlayerDefSrgbColor(activePlDef.state, 1.0f, 1.0f, dummyHt);
+        if (activePlDef.state == PlayerDefState::Normal) {
+            srgb = {0.72f, 0.88f, 0.98f, 1.0f};
+        }
+        outSnap.plDefRgb[0] = srgb.r;
+        outSnap.plDefRgb[1] = srgb.g;
+        outSnap.plDefRgb[2] = srgb.b;
+    } else {
+        outSnap.plDefRgb[0] = 0.72f;
+        outSnap.plDefRgb[1] = 0.88f;
+        outSnap.plDefRgb[2] = 0.98f;
+    }
+    PopulateEmInspectorPublic(outSnap.emInspector);
+}
+
 } // namespace
 
 EmInspectorCounts GetLastEmInspectorCounts() noexcept {
     return g_lastEmCounts;
+}
+
+const Overlay2DSnapshot& GetLastOverlay2DSnapshot() noexcept {
+    return g_lastOverlay2DSnap;
+}
+
+void GetEmPartPaletteRgb(std::uint8_t idx, float outRgb[3]) noexcept {
+    const std::uint8_t ci = (idx < 18U) ? idx : 0U;
+    outRgb[0] = kEmPartPaletteSrgb[ci][0];
+    outRgb[1] = kEmPartPaletteSrgb[ci][1];
+    outRgb[2] = kEmPartPaletteSrgb[ci][2];
+}
+
+void GetElemPaletteRgb(int elemIdx, float outRgb[3]) noexcept {
+    const int ci = (elemIdx >= 0 && elemIdx < 5) ? elemIdx : 0;
+    outRgb[0] = kElemPaletteSrgb[ci][0];
+    outRgb[1] = kElemPaletteSrgb[ci][1];
+    outRgb[2] = kElemPaletteSrgb[ci][2];
+}
+
+void GetExtractPaletteRgb(std::int8_t ext, float outRgb[3]) noexcept {
+    const Color4 c = ExtractSrgbColor(ext, 1.0f);
+    outRgb[0] = c.r;
+    outRgb[1] = c.g;
+    outRgb[2] = c.b;
+}
+
+const char* ExtractTagStr(std::int8_t ext) noexcept {
+    return ExtractTagChar(ext);
 }
 
 std::uint32_t HistFrameCount() noexcept {
@@ -5754,7 +5929,9 @@ void BuildOverlayFrame(std::uintptr_t exeBase,
                        const app::Config& cfg,
                        app::HudToast toast,
                        std::vector<OverlayVertex>& outVerts,
-                       FrameStats& outStats) {
+                       FrameStats& outStats,
+                       bool suppress2dOverlay,
+                       bool inspectPartsActive) {
     outVerts.clear();
     outStats = FrameStats{};
 
@@ -5771,7 +5948,7 @@ void BuildOverlayFrame(std::uintptr_t exeBase,
                               (viewState.stageHide != app::StageHideMode::Off);
     const bool anySceneMod  = activeHideEm || activeHideSt || hasBackdrop;
     if (!exeBase || screenW < 64.0f || screenH < 64.0f) return;
-    if (!visEnabled && !anyFreeze && !viewState.panelOpen && !anySceneMod && !hasToast) return;
+    if (!visEnabled && !anyFreeze && !viewState.panelOpen && !anySceneMod && !hasToast && !inspectPartsActive) return;
 
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(exeBase);
     const auto* nt  = reinterpret_cast<const IMAGE_NT_HEADERS64*>(exeBase + dos->e_lfanew);
@@ -5785,7 +5962,7 @@ void BuildOverlayFrame(std::uintptr_t exeBase,
 
     RawSnapshot snap{};
     CollectSnapshotSEH(exeBase, exeEnd, visEnabled, viewState, sbcRadiusWorldUnits,
-                       includeAuxSbc, &snap);
+                       includeAuxSbc, &snap, inspectPartsActive);
     UpdateHistoryCapture(visEnabled, freezeMode, viewState, snap);
 
     const std::uint32_t scrub = g_hist.scrubOffset;
@@ -6450,12 +6627,29 @@ void BuildOverlayFrame(std::uintptr_t exeBase,
 
     // 2d. Pass 3b: Floating 3D Monster Part Callouts (drawn with Depth OFF so Opaque .SBC terrain
     //     never clips z=0 badges, yet STILL before Pass 4 2D Player UI Restore so HUD/Panel stay on top!)
+    g_lastOverlay2DSnap.partLabelCount = 0;
     if (visEnabled && snap.hasCamera && !showingHistFocal &&
         viewState.emPartMode != app::EmPartMode::Off &&
         viewState.emLabelMode != app::EmPartLabelMode::Off) {
-        EmitMonsterPart3DLabels(outVerts, proj, csEnc, viewState, px, resScale, alphaMul);
+        if (suppress2dOverlay) {
+            PopulateProjectedPartLabels2D(g_lastOverlay2DSnap, proj, viewState);
+        } else {
+            EmitMonsterPart3DLabels(outVerts, proj, csEnc, viewState, px, resScale, alphaMul);
+        }
     }
     outStats.preUiLabelEndVert = static_cast<std::uint32_t>(outVerts.size());
+
+    PopulateOverlay2DSnapshotBase(g_lastOverlay2DSnap,
+                                  screenW, screenH, dispX, dispY, dispW, dispH,
+                                  visEnabled, snap.hasCamera, showingHistFocal,
+                                  anySceneMod, activeHideEm, activeHideSt, activePure3D,
+                                  freezeMode, toast, outStats, wantedStack, activePlDef);
+
+    // When hosted by mhw_overlay.dll, 2D HUD / Freeze Pill / Brackets / Filter Panel are rendered
+    // crisply via mhw_overlay's unified tab + 2D layers (DX11/DX12/4K HDR + CleanShot aware).
+    if (suppress2dOverlay) {
+        return;
+    }
 
     // 3. 2D Top-Left Status HUD Banner + Prominent Freeze Alert + Interactive [P] Filter & Scene Panel
     const float x0 = 18.0f * resScale;
@@ -6753,6 +6947,49 @@ void BuildOverlayFrame(std::uintptr_t exeBase,
     if (viewState.panelOpen) {
         DrawInteractiveFilterPanel(outVerts, proj, csEnc, viewState, x0, panelTopY, px, resScale);
     }
+}
+
+void RefreshHudOnlySnapshot(std::uintptr_t exeBase,
+                            float screenW,
+                            float screenH,
+                            bool visEnabled,
+                            freeze::Mode freezeMode,
+                            const app::ViewFilterState& viewState,
+                            const app::Config& cfg,
+                            app::HudToast toast,
+                            bool inspectPartsActive) {
+    (void)cfg;
+    if (!exeBase) return;
+    if (screenW < 64.0f) screenW = 1920.0f;
+    if (screenH < 64.0f) screenH = 1080.0f;
+
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(exeBase);
+    const auto* nt  = reinterpret_cast<const IMAGE_NT_HEADERS64*>(exeBase + dos->e_lfanew);
+    const std::uintptr_t exeEnd = exeBase + nt->OptionalHeader.SizeOfImage;
+
+    RawSnapshot snap{};
+    CollectSnapshotSEH(exeBase, exeEnd, false, viewState, 0.0f, false, &snap, inspectPartsActive);
+
+    const std::uint32_t scrub       = g_hist.scrubOffset;
+    const bool showingHistFocal     = visEnabled && (scrub > 0U && scrub < g_hist.count);
+    const std::uint32_t wantedStack = static_cast<std::uint32_t>(app::HistStackFramesFromIdx(viewState.histStackIdx));
+    const bool activePure3D = visEnabled &&
+                              (viewState.backdrop == app::BackdropMode::HidePlVfx ||
+                               viewState.backdrop == app::BackdropMode::HideAll3D);
+    const bool hasDimScrim  = visEnabled &&
+                              (viewState.backdrop == app::BackdropMode::DimScrim);
+    const bool activeHideEm = visEnabled && viewState.hideMonster;
+    const bool activeHideSt = visEnabled && (viewState.stageHide != app::StageHideMode::Off);
+    const bool anySceneMod  = activeHideEm || activeHideSt || activePure3D || hasDimScrim;
+
+    FrameStats stats{};
+    stats.hasCamera = snap.hasCamera;
+    g_lastOverlay2DSnap.partLabelCount = 0;
+    PopulateOverlay2DSnapshotBase(g_lastOverlay2DSnap,
+                                  screenW, screenH, 0.0f, 0.0f, screenW, screenH,
+                                  visEnabled, snap.hasCamera, showingHistFocal,
+                                  anySceneMod, activeHideEm, activeHideSt, activePure3D,
+                                  freezeMode, toast, stats, wantedStack, snap.mainPlDef);
 }
 
 } // namespace coll
