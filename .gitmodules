@@ -1,0 +1,3 @@
+[submodule "third_party/mhw_hook"]
+	path = third_party/mhw_hook
+	url = https://github.com/Miraboreasyu/mhw-hook.git

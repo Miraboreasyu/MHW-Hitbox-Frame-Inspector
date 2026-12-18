@@ -24,6 +24,7 @@ set "VSCMD_SKIP_SENDTELEMETRY=1"
 call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
 
 set "SRCDIR=%~dp0src"
+set "HOOKDIR=%~dp0third_party\mhw_hook"
 set "OUTDIR=%~dp0build"
 if not exist "%OUTDIR%" mkdir "%OUTDIR%"
 
@@ -36,7 +37,7 @@ cl.exe /nologo /std:c++17 /O2 /GL /GR- ^
     /W4 /WX- /EHsc /MT ^
     /D "WIN32" /D "NDEBUG" /D "_WINDOWS" /D "_USRDLL" /D "NOMINMAX" ^
     /utf-8 ^
-    /I "%SRCDIR%" ^
+    /I "%SRCDIR%" /I "%HOOKDIR%\include" ^
     "%SRCDIR%\dllmain.cpp" ^
     "%SRCDIR%\hook.cpp" ^
     "%SRCDIR%\log_config.cpp" ^
@@ -45,6 +46,8 @@ cl.exe /nologo /std:c++17 /O2 /GL /GR- ^
     "%SRCDIR%\collision_collector.cpp" ^
     "%SRCDIR%\overlay_renderer.cpp" ^
     "%SRCDIR%\unified_overlay.cpp" ^
+    "%HOOKDIR%\src\memory.cpp" ^
+    "%HOOKDIR%\src\detour.cpp" ^
     /Fe:"%OUTDIR%\mhw_hfi.dll" ^
     /Fo:"%OUTDIR%\\" ^
     /LD ^
