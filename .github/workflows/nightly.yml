@@ -1,0 +1,126 @@
+name: Nightly Build & Release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-nightly:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Build mhw_hfi.dll
+        shell: cmd
+        run: call build.bat
+
+      - name: Package game-only release zip
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python -X utf8 -c "
+          import hashlib, pathlib, zipfile
+          out = pathlib.Path('dist/MHW-Hitbox-Frame-Inspector-nightly.zip')
+          out.parent.mkdir(parents=True, exist_ok=True)
+          entries = [('nativePC/plugins/mhw_hfi.dll', 'build/mhw_hfi.dll'), ('nativePC/plugins/mhw_hfi.ini', 'mhw_hfi.ini')]
+          with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for arc, src in entries:
+                  p = pathlib.Path(src)
+                  assert p.is_file() and p.stat().st_size > 0, f'Missing or empty: {src}'
+                  zf.write(p, arcname=arc)
+          with zipfile.ZipFile(out, 'r') as zf:
+              assert zf.testzip() is None
+              assert zf.namelist() == [a for a, _ in entries]
+              for arc, src in entries:
+                  assert hashlib.sha256(zf.read(arc)).digest() == hashlib.sha256(pathlib.Path(src).read_bytes()).digest()
+          print('[OK] Packaged', out, out.stat().st_size, 'B')
+          "
+
+      - name: Compute checksums and changelog
+        id: meta
+        shell: pwsh
+        run: |
+          $shortSha = git rev-parse --short=7 HEAD
+          $fullSha  = git rev-parse HEAD
+          $hookSha  = git -C third_party/mhw_hook rev-parse --short=7 HEAD
+          $commitLine = "- **Commit**: ``$shortSha`` (``mhw_hook`` @ ``$hookSha``)"
+          $utcTime  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
+          $assets   = @("dist/MHW-Hitbox-Frame-Inspector-nightly.zip")
+          $sumLines = @()
+          foreach ($a in $assets) {
+              $item = Get-Item $a
+              $hash = (Get-FileHash $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              $sumLines += "- ``$($item.Name)`` ($($item.Length) B): ``$hash``"
+          }
+
+          $lastTag = git describe --tags --abbrev=0 --exclude "nightly" 2>$null
+          if ($lastTag) {
+              $changes = git log "$lastTag..HEAD" --no-merges --pretty=format:"- %h %s"
+          } else {
+              $changes = git log -n 10 --no-merges --pretty=format:"- %h %s"
+          }
+          if (-not $changes) { $changes = "- $shortSha (manual rebuild)" }
+          $sinceLabel  = if ($lastTag) { $lastTag } else { "previous commits" }
+          $changeLines = if ($changes -is [array]) { $changes -join "`n" } else { [string]$changes }
+
+          $notes = @(
+              "Automated nightly build from ``main`` (``$fullSha``)."
+              ""
+              "- **Built at**: $utcTime"
+              $commitLine
+              "- **Archive contents**: ``nativePC/plugins/mhw_hfi.dll`` + ``nativePC/plugins/mhw_hfi.ini``"
+              ""
+              "### Checksums (SHA-256)"
+              ($sumLines -join "`n")
+              ""
+              "### Changes since $sinceLabel"
+              $changeLines
+          ) -join "`n"
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Set-Content -Path "dist\nightly_notes.md" -Value $notes -Encoding utf8
+          "short_sha=$shortSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mhw-hitbox-frame-inspector-nightly-${{ steps.meta.outputs.short_sha }}
+          path: |
+            dist/MHW-Hitbox-Frame-Inspector-nightly.zip
+          retention-days: 14
+
+      - name: Update rolling nightly tag and pre-release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f nightly ${{ github.sha }}
+          git push -f origin refs/tags/nightly
+
+          $title = "MHW Hitbox Frame Inspector Nightly (${{ steps.meta.outputs.short_sha }})"
+          gh release view nightly *> $null
+          if ($LASTEXITCODE -eq 0) {
+              gh release upload nightly "dist/MHW-Hitbox-Frame-Inspector-nightly.zip" --clobber
+              gh release edit nightly --prerelease --latest=false --title "$title" --notes-file "dist\nightly_notes.md"
+          } else {
+              gh release create nightly "dist/MHW-Hitbox-Frame-Inspector-nightly.zip" --prerelease --latest=false --title "$title" --notes-file "dist\nightly_notes.md"
+          }
